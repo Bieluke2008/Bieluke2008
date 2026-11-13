@@ -7,12 +7,12 @@ lang: ca
 
 # Nota prèvia: realització amb simulador
 
-Per la meva inassistència els dies en què es va fer aquesta pràctica al taller, no la vaig poder fer amb els aparells reals de l'aula. Per recuperar-la l'he feta amb un **simulador de laboratori** (fitxer `simulador.html`, s'obre amb qualsevol navegador). Hi surten dibuixats els dos aparells, el **generador de funcions** i l'**oscil·loscopi de dos canals**, amb tots els comandaments a la vista:
+Per la meva inassistència els dies en què es va fer aquesta pràctica al taller, no la vaig poder fer amb els aparells reals de l'aula. Per recuperar-la l'he feta amb un **simulador de laboratori** (fitxer `simulador.html`, s'obre amb qualsevol navegador). Hi surten dibuixats els mateixos models que hi ha al taller, amb el mateix aspecte, els mateixos comandaments i les mateixes característiques:
 
-- **Generador:** pantalla de freqüència, amplitud i offset, multiplicador de freqüència (1 Hz … 1 MHz), botons de forma d'ona, atenuador de −20 dB i comandaments de FREQÜÈNCIA, AMPLITUD i DC OFFSET, amb la sortida de 50 Ω.
-- **Oscil·loscopi:** pantalla quadriculada de 10 × 8 divisions, comandaments VOLTS/DIV dels canals CH1 i CH2, TIME/DIV, selector d'acoblament AC/GND/DC, POSITION i mode CH1/CH2/DUAL.
+- **Generador de funcions Promax GF-232B (3 MHz).** Té una pantalla LED verda que només mostra la freqüència, amb els indicadors M/k/Hz i de forma d'ona. També té un teclat amb les tecles WAVE, 0–9, el punt, ◀ ▶, SHIFT i OUTPUT ON. Els comandaments giratoris són FREQUENCY, DUTY, OFFSET i AMPL. L'offset s'activa estirant el comandament (ADJ) i va de −5 V a +5 V sobre 50 Ω (±10 V en circuit obert). L'amplitud arriba a 10 Vpp sobre 50 Ω, i estirant el comandament (−40 dB) s'atenua el senyal. Té les sortides TTL i MAIN de 50 Ω.
+- **Oscil·loscopi analògic Hameg HM400 (40 MHz, 2 canals).** Té una pantalla de 10 × 8 divisions amb les línies del 0 %, 10 %, 90 % i 100 %, i els botons CH1, CH2, DUAL, ADD, XY i COMP. Els comandaments VOLTS/DIV van d'1 mV/div a 20 V/div i el TIME/DIV va de 0,2 s/div a 100 ns/div. El valor triat s'indica amb un **LED groc** a l'anell de cada comandament. També té l'acoblament DC/AC i GND per a cada canal, INV, POSITION 1 i 2, el bloc de TRIGGER (CH1/CH2/LINE/EXT i AC/DC/LF/TV), TRIGGER LEVEL, X-MAG ×10, i les entrades CH1 i CH2 (1 MΩ ∥ 15 pF).
 
-Com demana la nota de la pràctica, a cada captura hi ha la posició dels comandaments i, a la franja inferior, els paràmetres del generador i els valors de **V/DIV** i **T/DIV**.
+Com que el GF-232B no mostra l'amplitud ni l'offset, aquests valors s'han d'ajustar i comprovar amb l'oscil·loscopi, igual que al taller. Com demana la nota de la pràctica, a cada captura es veu la posició dels comandaments (els LEDs de V/DIV i T/DIV de l'HM400). A la franja inferior hi he afegit un resum dels paràmetres del generador i dels valors de **V/DIV** i **T/DIV**.
 
 Els valors de les taules són els que he llegit a la pantalla de l'oscil·loscopi comptant divisions (valor = nombre de divisions × escala). Les magnituds que no es poden mesurar directament amb l'oscil·loscopi (Vef i f) les he calculat.
 
@@ -20,7 +20,7 @@ Els valors de les taules són els que he llegit a la pantalla de l'oscil·loscop
 
 ## a) Senyal sinusoïdal d'1 kHz i 1 Vp
 
-He posat el generador en forma d'ona sinusoïdal, multiplicador ×1K i el comandament de freqüència a 1. Amb l'oscil·loscopi he ajustat l'amplitud fins a tenir 1 Vp. Amb **V/DIV = 0,5 V** i **T/DIV = 0,2 ms** el senyal ocupa 4 divisions de pic a pic i un període ocupa 5 divisions. Per tant, T = 5 × 0,2 ms = 1 ms i la freqüència és exactament 1 kHz, de manera que no cal reajustar el generador.
+Al GF-232B he triat l'ona sinusoïdal amb la tecla WAVE i he entrat la freqüència pel teclat (1, kHz). La pantalla mostra «1.0000 kHz». Amb OUTPUT ON he activat la sortida MAIN 50 Ω. Amb l'oscil·loscopi he ajustat l'amplitud fins a tenir 1 Vp. Amb **V/DIV = 0,5 V** i **T/DIV = 0,2 ms** el senyal ocupa 4 divisions de pic a pic i un període ocupa 5 divisions. Per tant, T = 5 × 0,2 ms = 1 ms i la freqüència és exactament 1 kHz, de manera que no cal reajustar el generador.
 
 ![Senyal d'1 kHz i 1 Vp, acoblament CC. V/DIV = 0,5 V, T/DIV = 0,2 ms](captures/01_a_1kHz_DC.png){width=16.5cm}
 
@@ -55,7 +55,7 @@ Si les escales no són les adequades, la mesura es complica:
 
 ### Repetició amb un offset d'1 V
 
-Al generador hi he afegit una tensió d'offset d'1 V. Amb acoblament CC tot el senyal puja 1 V. Per veure'l sencer amb 0,5 V/div he baixat la referència de terra 2 divisions amb el comandament POSITION (marca «1» a l'esquerra de la pantalla).
+Al generador he estirat el comandament OFFSET (posició ADJ) i l'he girat fins a tenir una tensió d'offset d'1 V. Amb acoblament CC tot el senyal puja 1 V. Per veure'l sencer amb 0,5 V/div he baixat la referència de terra 2 divisions amb el comandament POSITION 1.
 
 ![Offset 1 V, acoblament CC. V/DIV = 0,5 V, T/DIV = 0,2 ms, referència a −2 div](captures/07_a_offset_DC.png){width=16.5cm}
 
@@ -76,7 +76,7 @@ Al generador hi he afegit una tensió d'offset d'1 V. Amb acoblament CC tot el s
 
 ## b) Senyal de 0,1 Vpp, f = 250 kHz i 0,5 V d'offset
 
-Aquest senyal té una part alterna molt petita sobre una contínua molt més gran, així que he fet dues mesures:
+Per obtenir una amplitud tan petita he estirat el comandament AMPL (atenuador de −40 dB). Aquest senyal té una part alterna molt petita sobre una contínua molt més gran, així que he fet dues mesures:
 
 1. Amb acoblament **CC** a 0,1 V/div i la referència baixada 3 divisions, per mesurar la component contínua.
 2. Amb acoblament **CA** a 20 mV/div, per mesurar amb precisió la part alterna, que ara ocupa 5 divisions.
@@ -113,7 +113,7 @@ Com que no hi ha offset, el senyal és igual amb acoblament CC i amb CA.
 
 # Aplicació pràctica. Resposta en freqüència d'un filtre
 
-**Filtres passius.** El filtre de la figura es fa servir en els filtres de creuament per eliminar les freqüències no desitjades que arriben a un altaveu. Al simulador l'he muntat en una protoboard entre el generador i l'oscil·loscopi. El canal **CH1** mesura l'entrada **Vi** (traç verd) i el canal **CH2** mesura la sortida **Vo** (traç blau).
+**Filtres passius.** El filtre de la figura es fa servir en els filtres de creuament per eliminar les freqüències no desitjades que arriben a un altaveu. Al simulador l'he muntat en una protoboard entre el generador i l'oscil·loscopi. L'HM400 està en mode **DUAL**. El canal **CH1** mesura l'entrada **Vi** (traç groc-verd) i el canal **CH2** mesura la sortida **Vo** (traç blavós).
 
 ## a) Valors de resistència i condensador
 
