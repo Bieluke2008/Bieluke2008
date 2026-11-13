@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="ca">
+<head>
+<meta charset="utf-8">
+<title>Simulador de laboratori: Promax GF-232B + Hameg HM400</title>
+<style>
+  body { margin: 0; background: #1d2127; font-family: "DejaVu Sans", Arial, sans-serif; color: #e8e8e8; }
+  #wrap { width: 1500px; margin: 0 auto; }
+  svg { display: block; }
+  #panel { display: flex; flex-wrap: wrap; gap: 18px; padding: 12px 20px 20px; background: #262b33; font-size: 13px; }
+  #panel fieldset { border: 1px solid #4a525e; border-radius: 6px; padding: 8px 12px; }
+  #panel legend { color: #9fd3ff; }
+  #panel label { display: block; margin: 4px 0; }
+  #panel input[type=number] { width: 90px; }
+  .hidden-ui #panel { display: none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+<svg id="lab" width="1500" height="1000" viewBox="0 0 1500 1000" xmlns="http://www.w3.org/2000/svg"></svg>
+<div id="panel">
+  <fieldset><legend>Escenaris de la pràctica</legend>
+    <select id="preset"></select>
+  </fieldset>
+  <fieldset><legend>Generador Promax GF-232B</legend>
+    <label>Forma d'ona (WAVE) <select id="g_wave"><option value="sine">Sinusoïdal</option><option value="square">Quadrada</option><option value="triangle">Triangular</option></select></label>
+    <label>Freqüència (Hz) <input id="g_freq" type="number" step="any" min="0.1" max="3000000"></label>
+    <label>Amplitud (Vp) <input id="g_amp" type="number" step="any" min="0" max="10"></label>
+    <label>Offset (V) <input id="g_off" type="number" step="any" min="-10" max="10"></label>
+  </fieldset>
+  <fieldset><legend>Oscil·loscopi Hameg HM400</legend>
+    <label>CH1 VOLTS/DIV <select id="s_v1"></select> <select id="s_c1"><option>DC</option><option>AC</option><option>GND</option></select> POSITION 1 <input id="s_p1" type="number" step="0.5" style="width:50px"></label>
+    <label>CH2 VOLTS/DIV <select id="s_v2"></select> <select id="s_c2"><option>DC</option><option>AC</option><option>GND</option></select> POSITION 2 <input id="s_p2" type="number" step="0.5" style="width:50px"></label>
+    <label>TIME/DIV <select id="s_t"></select></label>
+    <label>Mode <select id="s_mode"><option>CH1</option><option>CH2</option><option>DUAL</option></select></label>
+  </fieldset>
+  <fieldset><legend>Muntatge</legend>
+    <label><input id="m_filter" type="checkbox"> Filtre RC entre generador i oscil·loscopi</label>
+    <label>R (Ω) <input id="m_R" type="number" step="any"></label>
+    <label>C (F) <input id="m_C" type="number" step="any"></label>
+  </fieldset>
+</div>
+</div>
+<script>
+const NS = "http://www.w3.org/2000/svg";
+// Hameg HM400: 1 mV/div ... 20 V/div (1-2-5), 100 ns/div ... 0,2 s/div (1-2-5)
+const VDIV = [1e-3, 2e-3, 5e-3, 10e-3, 20e-3, 50e-3, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20];
+const TDIV = [0.1e-6, 0.2e-6, 0.5e-6, 1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 0.1e-3, 0.2e-3, 0.5e-3,
+              1e-3, 2e-3, 5e-3, 10e-3, 20e-3, 50e-3, 0.1, 0.2];
+
+const state = {
+  gen: { wave: "sine", freq: 1000, amp: 1, off: 0 },
+  scope: { v1: 0.5, v2: 0.5, c1: "DC", c2: "DC", p1: 0, p2: 0, t: 0.2e-3, mode: "CH1" },
+  filter: { on: false, R: 1000, C: 100e-9 },
+  src: "gen",            // "gen" = generador, "cal" = senyal de prova PROBE ADJUST
+  probe: { on: false, att: 10, comp: "ok" },  // sonda: x1/x10, compensació ok/under/over
+  caption: ""
+};
+
+// ---------- formatting (Catalan decimal comma) ----------
+function num(x, d) { return (+x.toFixed(d)).toString().replace(".", ","); }
+function fmtVdiv(v) { return v < 1 ? num(v * 1000, 0) + " mV" : num(v, 0) + " V"; }
+function fmtT(t) { if (t < 1e-3) return num(t * 1e6, 1) + " µs"; if (t < 1) return num(t * 1e3, 1) + " ms"; return num(t, 1) + " s"; }
+function fmtF(f) { if (f >= 1e6) return num(f / 1e6, 3) + " MHz"; if (f >= 1e3) return num(f / 1e3, 3) + " kHz"; return num(f, 1) + " Hz"; }
+function fmtR(r) { return r >= 1e3 ? num(r / 1e3, 2) + " kΩ" : num(r, 0) + " Ω"; }
+function fmtC(c) { if (c >= 1e-6) return num(c * 1e6, 2) + " µF"; if (c >= 1e-9) return num(c * 1e9, 1) + " nF"; return num(c * 1e12, 0) + " pF"; }
+
+// ---------- svg helpers ----------
+const svg = document.getElementById("lab");
+function el(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  (parent || svg).appendChild(e);
+  return e;
+}
+function txt(x, y, s, size, fill, anchor, weight, parent, extra) {
+  return el("text", Object.assign({ x, y, "font-size": size || 11, fill: fill || "#333", "text-anchor": anchor || "middle",
+    "font-weight": weight || "normal", "font-family": "DejaVu Sans, Arial" }, extra || {}), parent, s);
+}
+function polar(cx, cy, r, deg) { const a = (deg - 90) * Math.PI / 180; return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; }
+function smooth(pts) {
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+    d += ` C${c1[0]},${c1[1]} ${c2[0]},${c2[1]} ${p2[0]},${p2[1]}`;
+  }
+  return d;
+}
+function led(cx, cy, on, color, r) {
+  el("circle", { cx, cy, r: r || 4, fill: on ? (color || "#ffe600") : "#7b7d78", stroke: "#555", "stroke-width": 0.6, filter: on ? "url(#glow)" : "" });
+}
+// rectangular push button (Hameg / Promax style)
+function key(x, y, w, h, label, opts) {
+  opts = opts || {};
+  el("rect", { x: x + 1, y: y + 3, width: w, height: h, rx: 5, fill: "#000", opacity: 0.25 });
+  el("rect", { x, y, width: w, height: h, rx: 5, fill: opts.lit ? "url(#litKey)" : (opts.fill || "url(#greyKey)"), stroke: opts.stroke || "#8c8c86", "stroke-width": 1 });
+  if (opts.lit) el("rect", { x: x - 2, y: y - 2, width: w + 4, height: h + 4, rx: 7, fill: "none", stroke: "#fff6a8", "stroke-width": 2, opacity: 0.7, filter: "url(#glow)" });
+  if (label) txt(x + w / 2, y + h / 2 + (opts.size || 11) * 0.36, label, opts.size || 11, opts.color || "#3a3a3a", "middle", "bold");
+}
+// grey Promax knob with pointer
+function greyKnob(cx, cy, r, frac, pulled) {
+  el("circle", { cx: cx + 2, cy: cy + 4, r: r + 1, fill: "#000", opacity: 0.3 });
+  if (pulled) el("circle", { cx, cy, r: r + 4, fill: "#5a5a5a" });
+  el("circle", { cx, cy, r, fill: "url(#greyKnob)", stroke: "#6c6c6c", "stroke-width": 1 });
+  for (let i = 0; i < 24; i++) { const [a, b] = polar(cx, cy, r - 1, i * 15), [c, d] = polar(cx, cy, r - 4, i * 15); el("line", { x1: a, y1: b, x2: c, y2: d, stroke: "#8a8a8a", "stroke-width": 1 }); }
+  if (frac !== null && frac !== undefined) {
+    const deg = -140 + 280 * Math.max(0, Math.min(1, frac));
+    const [px, py] = polar(cx, cy, r - 4, deg), [qx, qy] = polar(cx, cy, r * 0.35, deg);
+    el("line", { x1: qx, y1: qy, x2: px, y2: py, stroke: "#333", "stroke-width": 2.5, "stroke-linecap": "round" });
+  }
+}
+// white Hameg knob (encoder, no pointer)
+function whiteKnob(cx, cy, r) {
+  el("circle", { cx: cx + 3, cy: cy + 5, r: r + 2, fill: "#000", opacity: 0.28 });
+  el("circle", { cx, cy, r, fill: "url(#whiteKnob)", stroke: "#a9a9a2", "stroke-width": 1.2 });
+  for (let i = 0; i < 36; i++) { const [a, b] = polar(cx, cy, r, i * 10), [c, d] = polar(cx, cy, r - 5, i * 10); el("line", { x1: a, y1: b, x2: c, y2: d, stroke: "#bdbdb5", "stroke-width": 1.3 }); }
+  el("circle", { cx, cy, r: r * 0.78, fill: "url(#whiteKnobTop)", stroke: "#cfcfc8" });
+}
+// Hameg knob with LED ring: labels clockwise, selected index lit
+function ledRingKnob(cx, cy, r, labels, sel, unitL, unitR, title) {
+  const n = labels.length;
+  labels.forEach((L, i) => {
+    const deg = -138 + 276 * i / (n - 1);
+    const [lx, ly] = polar(cx, cy, r + 11, deg);
+    led(lx, ly, i === sel, "#ffe600", i === sel ? 4.2 : 3.2);
+    const [tx, ty] = polar(cx, cy, r + 25, deg);
+    txt(tx, ty + 4, L, 10.5, i === sel ? "#000" : "#2b2b2b", "middle", "bold");
+  });
+  whiteKnob(cx, cy, r);
+  if (unitL) { const [ux, uy] = polar(cx, cy, r + 30, -165); txt(ux, uy + 4, unitL, 12, "#222", "middle", "bold"); }
+  if (unitR) { const [ux, uy] = polar(cx, cy, r + 30, 165); txt(ux, uy + 4, unitR, 12, "#222", "middle", "bold"); }
+  if (title) txt(cx, cy - r - 46, title, 14, "#1f1f1f", "middle", "bold");
+}
+function bnc(cx, cy, scale) {
+  const k = scale || 1;
+  el("circle", { cx, cy, r: 17 * k, fill: "url(#chrome)", stroke: "#5c5c5c", "stroke-width": 1.5 });
+  el("circle", { cx, cy, r: 11 * k, fill: "#3a3a3a", stroke: "#999" });
+  el("circle", { cx, cy, r: 3.5 * k, fill: "#d9b44a" });
+  el("rect", { x: cx - 19 * k, y: cy - 3 * k, width: 4 * k, height: 6 * k, fill: "#bbb" });
+  el("rect", { x: cx + 15 * k, y: cy - 3 * k, width: 4 * k, height: 6 * k, fill: "#bbb" });
+}
+function plug(cx, cy, k) {
+  // BNC plug + cable boot (black) seen from the front
+  el("circle", { cx, cy, r: 18 * (k || 1), fill: "url(#chrome)", stroke: "#444" });
+  el("circle", { cx, cy, r: 11 * (k || 1), fill: "#1a1a1a" });
+}
+function gndSym(x, y) {
+  el("path", { d: `M${x},${y} v8 M${x - 8},${y + 8} h16 M${x - 5},${y + 12} h10 M${x - 2},${y + 16} h4`, stroke: "#333", "stroke-width": 1.4, fill: "none" });
+}
+
+// ---------- signal model ----------
+function genValue(t) {
+  const g = state.gen, w = 2 * Math.PI * g.freq;
+  let s;
+  if (g.wave === "sine") s = Math.sin(w * t);
+  else if (g.wave === "square") s = Math.sin(w * t) >= 0 ? 1 : -1;
+  else { const ph = ((g.freq * t) % 1 + 1) % 1; s = ph < 0.25 ? 4 * ph : ph < 0.75 ? 2 - 4 * ph : 4 * ph - 4; }
+  return g.off + g.amp * s;
+}
+function filterH(f) {
+  const { R, C } = state.filter, fc = 1 / (2 * Math.PI * R * C), x = f / fc;
+  return { mag: 1 / Math.sqrt(1 + x * x), ph: -Math.atan(x), fc };
+}
+// HM400 PROBE ADJUST: ona quadrada ~0,2 Vpp (0 V ... +0,2 V), 1 kHz
+function calValue(t) {
+  const f = 1000, ph = ((t * f) % 1 + 1) % 1, high = ph < 0.5;
+  let v = high ? 0.2 : 0;
+  const pr = state.probe;
+  if (pr.on) {
+    const k = pr.comp === "over" ? 0.35 : pr.comp === "under" ? -0.35 : 0;
+    const te = (high ? ph : ph - 0.5) / f, step = high ? 0.2 : -0.2;
+    v += k * step * Math.exp(-te / 0.12e-3);
+    v /= pr.att;
+  }
+  return v;
+}
+function chSignal(ch) {
+  const g = state.gen;
+  if (state.src === "cal") return ch === 1 ? { fn: calValue, dc: 0.1 / (state.probe.on ? state.probe.att : 1) } : { fn: () => 0, dc: 0 };
+  if (!state.filter.on || ch === 1) return { fn: genValue, dc: g.off };
+  const H = filterH(g.freq), w = 2 * Math.PI * g.freq;
+  return { fn: t => g.off + g.amp * H.mag * Math.sin(w * t + H.ph), dc: g.off };
+}
+
+// ---------- defs ----------
+function grad(id, stops, radial, attrs) {
+  const g = el(radial ? "radialGradient" : "linearGradient", Object.assign({ id }, attrs || (radial ? { cx: "38%", cy: "32%", r: "75%" } : { x1: 0, y1: 0, x2: 0, y2: 1 })), DEFS);
+  stops.forEach(([o, c]) => el("stop", { offset: o, "stop-color": c }, g));
+}
+let DEFS;
+function defs() {
+  DEFS = el("defs", {});
+  grad("bench", [["0%", "#cfd3d6"], ["30%", "#bfc4c7"], ["31%", "#f1f1ee"], ["100%", "#dcdcd6"]]);
+  grad("caseGrey", [["0%", "#e9e9e5"], ["100%", "#cdcdc7"]]);
+  grad("genCase", [["0%", "#ececea"], ["100%", "#d2d3cf"]]);
+  grad("greyKey", [["0%", "#f4f4f0"], ["100%", "#cfcfc8"]]);
+  grad("darkKey", [["0%", "#9a9c9b"], ["100%", "#6f7170"]]);
+  grad("blueKey", [["0%", "#4b86e0"], ["100%", "#1f56b3"]]);
+  grad("litKey", [["0%", "#fffde0"], ["100%", "#f3ea9a"]]);
+  grad("greyKnob", [["0%", "#c9cbcb"], ["70%", "#9b9e9f"], ["100%", "#7c7f80"]], true);
+  grad("whiteKnob", [["0%", "#ffffff"], ["80%", "#e8e8e2"], ["100%", "#c9c9c2"]], true);
+  grad("whiteKnobTop", [["0%", "#ffffff"], ["100%", "#e6e6df"]], true);
+  grad("chrome", [["0%", "#f5f5f5"], ["60%", "#a8a8a8"], ["100%", "#6a6a6a"]], true);
+  grad("screen", [["0%", "#58b3a3"], ["100%", "#3a8f81"]], true, { cx: "50%", cy: "45%", r: "75%" });
+  grad("bezel", [["0%", "#f7f7f4"], ["100%", "#dcdcd6"]]);
+  const f = el("filter", { id: "glow", x: "-20%", y: "-20%", width: "140%", height: "140%" }, DEFS);
+  el("feGaussianBlur", { stdDeviation: 2, result: "b" }, f);
+  const m = el("feMerge", {}, f); el("feMergeNode", { in: "b" }, m); el("feMergeNode", { in: "SourceGraphic" }, m);
+  const f2 = el("filter", { id: "trace", filterUnits: "userSpaceOnUse", x: -50, y: -50, width: 560, height: 470 }, DEFS);
+  el("feGaussianBlur", { stdDeviation: 3, result: "b" }, f2);
+  const m2 = el("feMerge", {}, f2); el("feMergeNode", { in: "b" }, m2); el("feMergeNode", { in: "b" }, m2); el("feMergeNode", { in: "SourceGraphic" }, m2);
+  const cp = el("clipPath", { id: "screenClip" }, DEFS);
+  el("rect", { x: 0, y: 0, width: 460, height: 368, rx: 6 }, cp);
+}
+
+// ---------- PROMAX GF-232B ----------
+function drawGenerator(gx, gy) {
+  const g = state.gen, W = 780, H = 312;
+  el("rect", { x: gx + 4, y: gy + 10, width: W, height: H, rx: 14, fill: "#000", opacity: 0.25 });
+  el("rect", { x: gx, y: gy, width: W, height: H, rx: 14, fill: "url(#genCase)", stroke: "#a4a6a2", "stroke-width": 2 });
+  el("rect", { x: gx + 10, y: gy + 10, width: W - 20, height: H - 20, rx: 8, fill: "#d9dad6", stroke: "#b5b6b2" });
+
+  // display
+  el("rect", { x: gx + 26, y: gy + 26, width: 250, height: 110, rx: 4, fill: "#15171a", stroke: "#8f9190", "stroke-width": 3 });
+  el("rect", { x: gx + 34, y: gy + 34, width: 234, height: 94, rx: 2, fill: "#050806" });
+  // frequency in the GF-232B format: 5 significant digits plus unit LED
+  let unit, val;
+  if (g.freq >= 1e6) { unit = "M"; val = g.freq / 1e6; } else if (g.freq >= 1e3) { unit = "k"; val = g.freq / 1e3; } else { unit = "Hz"; val = g.freq; }
+  const intDigits = Math.max(1, Math.floor(Math.log10(val)) + 1);
+  const disp = val.toFixed(Math.max(0, 5 - intDigits));
+  const digitFont = { "font-family": "DejaVu Sans, Arial", "font-style": "italic" };
+  const cells = []; for (const ch of disp) { if (ch === ".") cells[cells.length - 1].dp = true; else cells.push({ d: ch, dp: false }); }
+  while (cells.length < 6) cells.unshift({ d: "", dp: false });
+  cells.forEach((c, i) => {
+    const cx = gx + 40 + i * 35;
+    txt(cx, gy + 100, "8", 40, "#0f2414", "start", "bold", undefined, digitFont);
+    el("circle", { cx: cx + 31, cy: gy + 98, r: 3.4, fill: c.dp ? "#47ff63" : "#0f2414", filter: c.dp ? "url(#glow)" : "" });
+    if (c.d) txt(cx, gy + 100, c.d, 40, "#47ff63", "start", "bold", undefined, Object.assign({ filter: "url(#glow)" }, digitFont));
+  });
+  // indicators in the display
+  const ind = (x, y, s, on) => txt(x, y, s, 10, on ? "#47ff63" : "#173a1d", "middle", "bold", undefined, on ? { filter: "url(#glow)" } : {});
+  ind(gx + 50, gy + 50, "TTL", false);
+  ind(gx + 262, gy + 56, "M", unit === "M"); ind(gx + 262, gy + 76, "k", unit === "k"); ind(gx + 262, gy + 96, "Hz", true);
+  ind(gx + 60, gy + 120, "∿", g.wave === "sine"); ind(gx + 82, gy + 120, "⊓⊔", g.wave === "square"); ind(gx + 106, gy + 120, "/\\", g.wave === "triangle");
+
+  // POWER + FREQUENCY
+  el("rect", { x: gx + 26, y: gy + 150, width: 70, height: 125, rx: 4, fill: "#3b3f45" });
+  txt(gx + 61, gy + 178, "POWER", 12, "#eee", "middle", "bold");
+  txt(gx + 61, gy + 194, "▄I  ▀O", 9, "#ddd");
+  el("circle", { cx: gx + 50, cy: gy + 252, r: 17, fill: "url(#greyKey)", stroke: "#888", "stroke-width": 1.5 });
+  el("rect", { x: gx + 104, y: gy + 150, width: 172, height: 125, rx: 6, fill: "#eceeec", stroke: "#b7b9b6" });
+  greyKnob(gx + 152, gy + 212, 34, null);
+  txt(gx + 228, gy + 216, "FREQUENCY", 12, "#333", "middle", "bold");
+
+  // keypad
+  const kx = gx + 292, ky = gy + 26;
+  el("rect", { x: kx, y: ky, width: 466, height: 140, rx: 6, fill: "#ededea", stroke: "#b7b9b6" });
+  const cols = [0, 1, 2, 3, 4, 5, 6].map(i => kx + 16 + i * 64);
+  txt(cols[0] + 26, ky + 20, "TTL", 10, "#2c61b8", "middle", "bold");
+  txt(cols[4] + 26, ky + 20, "◀", 12, "#2c61b8", "middle", "bold"); txt(cols[5] + 26, ky + 20, "▶", 12, "#2c61b8", "middle", "bold");
+  key(cols[0], ky + 28, 54, 32, "WAVE", { fill: "url(#darkKey)", color: "#fff", size: 11 });
+  ["1", "2", "3", "4", "5"].forEach((k, i) => key(cols[i + 1], ky + 28, 52, 32, k, { size: 15 }));
+  key(cols[6], ky + 28, 54, 32, "SHIFT", { fill: "url(#blueKey)", color: "#fff", size: 11, stroke: "#173f86" });
+  el("rect", { x: cols[6] + 6, y: ky + 68, width: 42, height: 7, rx: 2, fill: "#3b3f45" });
+  ["•", "6", "7", "8", "9", "0"].forEach((k, i) => key(cols[i], ky + 92, 52, 32, k, { size: 15 }));
+  // unit labels sit above 8, 9, 0
+  txt(cols[3] + 26, ky + 82, "MHz", 10, "#2c61b8", "middle", "bold"); txt(cols[4] + 26, ky + 82, "kHz", 10, "#2c61b8", "middle", "bold"); txt(cols[5] + 26, ky + 82, "Hz", 10, "#2c61b8", "middle", "bold");
+  key(cols[6], ky + 92, 54, 32, "", { fill: "url(#darkKey)" });
+  txt(cols[6] + 27, ky + 106, "OUTPUT", 9, "#fff", "middle", "bold"); txt(cols[6] + 27, ky + 117, "ON", 9, "#fff", "middle", "bold");
+  led(cols[6] + 27, ky + 134, true, "#ff4b3a", 3.5);
+
+  // DUTY / OFFSET / AMPL
+  const px = gx + 292, py = gy + 176;
+  el("rect", { x: px, y: py, width: 300, height: 100, rx: 6, fill: "#ededea", stroke: "#b7b9b6" });
+  el("rect", { x: px, y: py, width: 300, height: 16, rx: 3, fill: "#3b3f45" });
+  [["DUTY", px + 55], ["OFFSET", px + 150], ["AMPL", px + 245]].forEach(([s, x]) => txt(x, py + 12, s, 10, "#fff", "middle", "bold"));
+  const vpp = 2 * g.amp, att = vpp < 0.2 + 1e-9 && vpp > 0 ? true : false, offOn = g.off !== 0;
+  txt(px + 55, py + 30, "DEFAULT", 9, "#333"); txt(px + 55, py + 41, "ADJ", 9, "#d22", "middle", "bold");
+  txt(px + 150, py + 30, "DEFAULT", 9, offOn ? "#888" : "#333", "middle", offOn ? "normal" : "bold"); txt(px + 150, py + 41, "ADJ", 9, offOn ? "#d22" : "#e7a3a3", "middle", "bold");
+  txt(px + 245, py + 30, "ADJ", 9, "#333", "middle", "bold"); txt(px + 245, py + 41, "−40dB", 9, att ? "#d22" : "#e7a3a3", "middle", "bold");
+  el("rect", { x: px + 14, y: py + 24, width: 9, height: 6, fill: "#333" }); el("rect", { x: px + 14, y: py + 35, width: 9, height: 6, fill: "#d22" });
+  greyKnob(px + 55, py + 66, 17, 0.5, false);
+  greyKnob(px + 150, py + 66, 17, (g.off + 10) / 20, offOn);
+  greyKnob(px + 245, py + 66, 17, Math.min(1, vpp / (att ? 0.2 : 20)), att);
+  txt(px + 55, py + 94, "•         •", 10, "#d22");
+  txt(px + 150, py + 94, "−•       •+", 10, "#d22");
+  txt(px + 245, py + 94, "MIN•     •MAX", 8, "#333");
+
+  // OUTPUT
+  const ox = gx + 604, oy = gy + 176;
+  el("rect", { x: ox, y: oy, width: 154, height: 100, rx: 6, fill: "#ededea", stroke: "#b7b9b6" });
+  el("rect", { x: ox, y: oy, width: 154, height: 16, rx: 3, fill: "#3b3f45" });
+  txt(ox + 77, oy + 12, "OUTPUT", 10, "#fff", "middle", "bold");
+  txt(ox + 40, oy + 32, "TTL", 10, "#333"); txt(ox + 118, oy + 30, "MAIN", 10, "#333"); txt(ox + 118, oy + 42, "50Ω", 10, "#333");
+  bnc(ox + 40, oy + 62); bnc(ox + 118, oy + 62);
+  gndSym(ox + 62, oy + 76); gndSym(ox + 92, oy + 76);
+
+  // brand line
+  txt(gx + 300, gy + H - 8, "3 MHz FUNCTION GENERATOR GF-232B", 15, "#333", "middle", "bold", undefined, { "letter-spacing": "1.5" });
+  el("rect", { x: gx + 620, y: gy + H - 28, width: 120, height: 20, fill: "none", stroke: "#b33", "stroke-width": 1 });
+  el("path", { d: `M${gx + 628},${gy + H - 11} l7,-13 l7,13 z`, fill: "#d22" });
+  txt(gx + 692, gy + H - 12, "PROMAX", 13, "#d22", "middle", "bold", undefined, { "font-style": "italic" });
+  return { out: [ox + 118, oy + 62] };
+}
+
+// ---------- HAMEG HM400 ----------
+function drawScope(sx, sy) {
+  const s = state.scope, W = 1200, H = 520;
+  el("rect", { x: sx + 6, y: sy + 12, width: W, height: H, rx: 18, fill: "#000", opacity: 0.25 });
+  el("rect", { x: sx, y: sy, width: W, height: H, rx: 18, fill: "url(#caseGrey)", stroke: "#a2a29c", "stroke-width": 2 });
+
+  // ---- screen bezel ----
+  el("rect", { x: sx + 18, y: sy + 18, width: 580, height: 440, rx: 22, fill: "url(#bezel)", stroke: "#c4c4bd", "stroke-width": 2 });
+  el("rect", { x: sx + 52, y: sy + 50, width: 500, height: 404, rx: 16, fill: "#dfe0da", stroke: "#bdbdb6" });
+  const X = sx + 72, Y = sy + 68, SW = 460, SH = 368, D = 46;
+  el("rect", { x: X - 6, y: Y - 6, width: SW + 12, height: SH + 12, rx: 10, fill: "#2b3533" });
+  const scr = el("g", { transform: `translate(${X},${Y})` });
+  el("rect", { x: 0, y: 0, width: SW, height: SH, rx: 6, fill: "url(#screen)" }, scr);
+  const gc = "#1f5c52";
+  for (let i = 0; i <= 10; i++) el("line", { x1: i * D, y1: 0, x2: i * D, y2: SH, stroke: gc, "stroke-width": 1.2 }, scr);
+  for (let j = 0; j <= 8; j++) el("line", { x1: 0, y1: j * D, x2: SW, y2: j * D, stroke: gc, "stroke-width": 1.2 }, scr);
+  for (let i = 0; i <= 50; i++) el("line", { x1: i * D / 5, y1: SH / 2 - 4, x2: i * D / 5, y2: SH / 2 + 4, stroke: gc, "stroke-width": 1 }, scr);
+  for (let j = 0; j <= 40; j++) el("line", { x1: SW / 2 - 4, y1: j * D / 5, x2: SW / 2 + 4, y2: j * D / 5, stroke: gc, "stroke-width": 1 }, scr);
+  // 0 %, 10 %, 90 %, 100 % rise-time lines
+  [[2.5, "100"], [2, "90"], [-2, "10"], [-2.5, "0%"]].forEach(([dv, L]) => {
+    const yy = SH / 2 - dv * D;
+    el("line", { x1: 0, y1: yy, x2: SW, y2: yy, stroke: gc, "stroke-width": 1, "stroke-dasharray": "1.5 6" }, scr);
+    txt(16, yy + (dv > 0 ? -3 : 11), L, 10, gc, "middle", "bold", scr);
+  });
+  // traces
+  const traceG = el("g", { "clip-path": "url(#screenClip)" }, scr);
+  const chans = s.mode === "DUAL" ? [1, 2] : [s.mode === "CH2" ? 2 : 1];
+  const N = 2500, Ttot = 10 * s.t;
+  for (const ch of chans) {
+    const sig = chSignal(ch), vd = ch === 1 ? s.v1 : s.v2, cpl = ch === 1 ? s.c1 : s.c2, pos = ch === 1 ? s.p1 : s.p2;
+    let d = "";
+    for (let i = 0; i <= N; i++) {
+      const t = Ttot * i / N;
+      let v = cpl === "GND" ? 0 : sig.fn(t);
+      if (cpl === "AC") v -= sig.dc;
+      const yDiv = Math.max(-6, Math.min(6, v / vd + pos));
+      d += (i ? "L" : "M") + (t / s.t * D).toFixed(2) + "," + (SH / 2 - yDiv * D).toFixed(2);
+    }
+    el("path", { d, fill: "none", stroke: ch === 1 ? "#ecffa8" : "#a8f4ff", "stroke-width": 2.6, filter: "url(#trace)", "stroke-linejoin": "round", opacity: 0.95 }, traceG);
+  }
+  // glass reflection
+  el("path", { d: `M0,0 h${SW * 0.55} L0,${SH * 0.45} z`, fill: "#fff", opacity: 0.06 }, scr);
+
+  // ---- buttons to the right of the screen ----
+  const bx = sx + 560;
+  el("circle", { cx: bx + 20, cy: sy + 52, r: 15, fill: "#c4161c", stroke: "#7a0d10", "stroke-width": 2 });
+  el("circle", { cx: bx + 16, cy: sy + 47, r: 5, fill: "#ff6b6b", opacity: 0.6 });
+  txt(bx + 20, sy + 28, "POWER", 11, "#aaa", "middle", "bold");
+  ["CH1", "CH2", "DUAL", "ADD", "XY", "COMP"].forEach((m, i) => key(bx - 6, sy + 92 + i * 52, 50, 28, m, { lit: s.mode === m, size: 11 }));
+  txt(bx + 19, sy + 412, "MENU", 10, "#aaa", "middle", "bold"); txt(bx + 19, sy + 424, "OFF", 10, "#aaa", "middle", "bold");
+  el("rect", { x: bx, y: sy + 430, width: 40, height: 22, rx: 4, fill: "none", stroke: "#bbb" });
+
+  // ---- lower-left brand strip ----
+  el("rect", { x: sx + 18, y: sy + 466, width: 580, height: 44, rx: 6, fill: "#e4e4df", stroke: "#c4c4bd" });
+  txt(sx + 38, sy + 485, "HAMEG", 21, "#222", "start", "bold", undefined, { "letter-spacing": "2" });
+  txt(sx + 160, sy + 497, "Instruments", 9, "#222", "end", "bold");
+  txt(sx + 38, sy + 507, "A N A L O G S C O P E", 9, "#222", "start", "bold");
+  el("circle", { cx: sx + 330, cy: sy + 488, r: 9, fill: "#111", stroke: "#666", "stroke-width": 2 });
+  el("circle", { cx: sx + 420, cy: sy + 488, r: 9, fill: "#111", stroke: "#666", "stroke-width": 2 });
+  txt(sx + 375, sy + 485, "COMP.", 9, "#222", "middle", "bold"); txt(sx + 375, sy + 496, "TESTER", 9, "#222", "middle", "bold");
+  txt(sx + 436, sy + 485, "±10 Vpp", 9, "#222", "start"); txt(sx + 436, sy + 496, "~ 50 Hz", 9, "#222", "start");
+
+  // ---- right control panel ----
+  const rx = sx + 620;
+  el("rect", { x: rx, y: sy + 14, width: W - 634, height: 400, rx: 8, fill: "#ecece8", stroke: "#c8c8c1" });
+  // header
+  el("rect", { x: rx + 46, y: sy + 24, width: 120, height: 58, rx: 6, fill: "#d9d9d4" });
+  txt(rx + 106, sy + 40, "ADJUST", 11, "#222", "middle", "bold");
+  key(rx + 60, sy + 48, 40, 26, "−", { size: 18 }); key(rx + 110, sy + 48, 40, 26, "+", { size: 18 });
+  txt(rx + 22, sy + 44, "⚠", 16, "#222");
+  el("rect", { x: rx + 176, y: sy + 24, width: 200, height: 58, rx: 6, fill: "#d9d9d4" });
+  led(rx + 192, sy + 36, true, "#e7f53a", 3.5); led(rx + 192, sy + 53, false); led(rx + 192, sy + 70, false);
+  txt(rx + 202, sy + 40, "INTENS", 10, "#222", "start", "bold"); txt(rx + 202, sy + 57, "FOCUS", 10, "#222", "start", "bold"); txt(rx + 202, sy + 74, "TRACE", 10, "#222", "start", "bold");
+  txt(rx + 322, sy + 40, "SELECT", 11, "#222", "middle", "bold"); key(rx + 298, sy + 48, 48, 26, "");
+  txt(rx + 470, sy + 46, "HM400", 22, "#222", "middle", "bold");
+  txt(rx + 470, sy + 68, "40 MHz ANALOG OSCILLOSCOPE", 10.5, "#222", "middle", "bold");
+  el("line", { x1: rx + 390, y1: sy + 78, x2: rx + 556, y2: sy + 78, stroke: "#999" });
+
+  // row 2: positions & trigger
+  const r2 = sy + 128;
+  txt(rx + 50, r2 - 26, "POSITION 1", 11, "#222", "middle", "bold"); whiteKnob(rx + 50, r2 + 2, 20);
+  txt(rx + 132, r2 - 32, "SAVE", 9, "#222", "middle", "bold"); txt(rx + 132, r2 - 22, "RECALL", 9, "#222", "middle", "bold");
+  key(rx + 112, r2 - 16, 40, 22, "1–6", { size: 10 }); txt(rx + 132, r2 + 20, "AUTOSET", 9, "#222", "middle", "bold"); key(rx + 112, r2 + 25, 40, 20, "");
+  txt(rx + 214, r2 - 26, "POSITION 2", 11, "#222", "middle", "bold"); whiteKnob(rx + 214, r2 + 2, 20);
+  txt(rx + 290, r2 - 26, "AUTO", 10, "#222", "middle", "bold"); key(rx + 270, r2 - 18, 40, 20, "NORM", { size: 9 });
+  txt(rx + 290, r2 + 18, "SLOPE ∫", 9, "#222", "middle", "bold"); key(rx + 270, r2 + 24, 40, 20, "╲", { size: 10 });
+  txt(rx + 362, r2 - 32, "TRIGGER", 10, "#222", "middle", "bold"); txt(rx + 362, r2 - 21, "LEVEL", 10, "#222", "middle", "bold"); whiteKnob(rx + 362, r2 + 6, 20);
+  txt(rx + 432, r2 - 32, "TRIG'd", 10, "#222", "middle", "bold");
+  el("rect", { x: rx + 414, y: r2 - 26, width: 36, height: 22, rx: 4, fill: "#6eea5b", filter: "url(#glow)" }); txt(rx + 432, r2 - 10, "∫", 14, "#145a0c", "middle", "bold");
+  txt(rx + 432, r2 + 12, "X-MAG", 10, "#222", "middle", "bold"); key(rx + 414, r2 + 18, 36, 20, "x10", { size: 10 });
+  txt(rx + 515, r2 - 26, "X-POSITION", 10, "#222", "middle", "bold"); whiteKnob(rx + 515, r2 + 2, 20);
+
+  // row 3: VOLTS/DIV x2, trigger block, TIME/DIV
+  const r3 = sy + 268;
+  const vLabels = [...VDIV].reverse().map(v => v >= 1 ? num(v, 0) : v >= 0.1 ? "." + Math.round(v * 10) : num(v * 1000, 0));
+  const vIdx = v => VDIV.length - 1 - VDIV.indexOf(v);
+  ledRingKnob(rx + 64, r3, 34, vLabels, vIdx(s.v1), "V", "mV", "VOLTS/DIV");
+  txt(rx + 147, r3 - 52, "↓", 14, "#222", "middle", "bold");
+  el("rect", { x: rx + 136, y: r3 - 44, width: 22, height: 16, fill: "none", stroke: "#222" });
+  txt(rx + 147, r3 - 14, "VAR", 11, "#222", "middle", "bold");
+  ledRingKnob(rx + 230, r3, 34, vLabels, vIdx(s.v2), "V", "mV", "VOLTS/DIV");
+  // trigger block
+  el("rect", { x: rx + 318, y: r3 - 60, width: 96, height: 140, rx: 8, fill: "none", stroke: "#bdbdb6" });
+  txt(rx + 366, r3 - 66, "TRIGGER", 10, "#222", "middle", "bold");
+  ["CH1", "CH2", "LINE", "EXT"].forEach((m, i) => key(rx + 324, r3 - 52 + i * 32, 40, 22, m, { lit: m === "CH1", size: 9 }));
+  ["AC", "DC", "LF", "TV"].forEach((m, i) => key(rx + 370, r3 - 52 + i * 32, 38, 22, m, { lit: m === "DC", size: 9 }));
+  // TIME/DIV
+  const tLabels = [...TDIV].reverse().map(t => t >= 0.1 ? "." + Math.round(t * 10) + "s" : t >= 1e-3 ? num(t * 1e3, 0) : t >= 1e-4 ? "." + Math.round(t * 1e4) : t >= 1e-6 ? num(t * 1e6, 0) : "." + Math.round(t * 1e7));
+  const ti = TDIV.length - 1 - TDIV.indexOf(s.t);
+  ledRingKnob(rx + 487, r3 + 4, 32, tLabels, ti, "ms", "µs", "");
+  txt(rx + 487, r3 - 66, "TIME/DIV", 13, "#222", "middle", "bold");
+  txt(rx + 470, r3 + 82, "HOLD OFF", 9, "#222", "middle", "bold"); key(rx + 453, r3 + 88, 34, 18, "ON", { size: 9 });
+  key(rx + 500, r3 + 88, 44, 18, "Z-INP", { size: 9 });
+  txt(rx + 545, r3 - 58, "↓", 12, "#222", "middle", "bold"); el("rect", { x: rx + 536, y: r3 - 52, width: 18, height: 12, fill: "none", stroke: "#222" });
+  txt(rx + 545, r3 - 28, "VAR", 9, "#222", "middle", "bold");
+
+  // row 4: input coupling
+  const r4 = sy + 376;
+  [[rx + 40, s.c1, false], [rx + 206, s.c2, true]].forEach(([x, c, inv]) => {
+    txt(x + 22, r4 - 16, "DC", 11, "#222", "middle", "bold");
+    key(x, r4 - 10, 44, 26, "AC", { lit: c === "AC", size: 11 });
+    key(x + 58, r4 - 10, 44, 26, "GND", { lit: c === "GND", size: 11 });
+    if (inv) key(x + 116, r4 - 10, 44, 26, "INV", { size: 11 });
+  });
+
+  // bottom input strip
+  el("rect", { x: rx, y: sy + 420, width: W - 634, height: 88, rx: 6, fill: "#d5d6d1", stroke: "#bdbdb6" });
+  txt(rx + 26, sy + 448, "X-INP", 10, "#222", "middle", "bold");
+  txt(rx + 26, sy + 488, "⚠", 13, "#222"); txt(rx + 26, sy + 501, "CAT I", 8, "#222");
+  txt(rx + 90, sy + 436, "CH1", 11, "#222", "middle", "bold"); bnc(rx + 90, sy + 470, 1.1);
+  txt(rx + 175, sy + 446, "INPUTS", 11, "#222", "middle", "bold"); txt(rx + 175, sy + 459, "1 MΩ II 15 pF", 9, "#222");
+  txt(rx + 175, sy + 470, "max.", 9, "#222"); txt(rx + 175, sy + 481, "400 Vp", 9, "#222");
+  txt(rx + 258, sy + 436, "CH2", 11, "#222", "middle", "bold"); bnc(rx + 258, sy + 470, 1.1);
+  el("circle", { cx: rx + 335, cy: sy + 444, r: 5, fill: "#ccc", stroke: "#666" }); el("circle", { cx: rx + 370, cy: sy + 444, r: 5, fill: "#ccc", stroke: "#666" });
+  txt(rx + 352, sy + 470, "PROBE ADJUST", 9, "#222", "middle", "bold"); txt(rx + 352, sy + 481, "1 kHz / 1 MHz", 9, "#222"); txt(rx + 352, sy + 492, "ca. 0.2 Vpp", 9, "#222");
+  txt(rx + 500, sy + 436, "EXT. TRIG", 10, "#222", "middle", "bold"); bnc(rx + 500, sy + 470, 1.1);
+  return { ch1: [rx + 90, sy + 470], ch2: [rx + 258, sy + 470], cal: [rx + 335, sy + 444], calGnd: [rx + 370, sy + 444] };
+}
+
+function drawFilter(fx, fy) {
+  const { R, C } = state.filter;
+  el("rect", { x: fx + 4, y: fy + 6, width: 260, height: 180, rx: 6, fill: "#000", opacity: 0.25 });
+  el("rect", { x: fx, y: fy, width: 260, height: 180, rx: 6, fill: "#f6f4ea", stroke: "#aaa" });
+  for (let i = 0; i < 23; i++) for (let j = 0; j < 2; j++) el("rect", { x: fx + 12 + i * 10.6, y: fy + 12 + j * 150, width: 3, height: 3, fill: "#777" });
+  txt(fx + 130, fy + 34, "PROTOBOARD · FILTRE RC", 11, "#333", "middle", "bold");
+  const yt = fy + 75, yb = fy + 145;
+  el("line", { x1: fx + 20, y1: yt, x2: fx + 75, y2: yt, stroke: "#c33", "stroke-width": 3 });
+  el("line", { x1: fx + 185, y1: yt, x2: fx + 240, y2: yt, stroke: "#c33", "stroke-width": 3 });
+  el("line", { x1: fx + 20, y1: yb, x2: fx + 240, y2: yb, stroke: "#222", "stroke-width": 3 });
+  el("line", { x1: fx + 75, y1: yt, x2: fx + 185, y2: yt, stroke: "#999", "stroke-width": 2 });
+  el("line", { x1: fx + 170, y1: yt, x2: fx + 170, y2: fy + 95, stroke: "#999", "stroke-width": 2 });
+  el("line", { x1: fx + 170, y1: fy + 125, x2: fx + 170, y2: yb, stroke: "#999", "stroke-width": 2 });
+  el("rect", { x: fx + 88, y: yt - 9, width: 54, height: 18, rx: 8, fill: "#d9c08a", stroke: "#8a7340" });
+  ["#7a4a1c", "#111", "#d22", "#c9a227"].forEach((c, i) => el("rect", { x: fx + 96 + i * 10 + (i === 3 ? 6 : 0), y: yt - 9, width: 4, height: 18, fill: c }));
+  txt(fx + 115, yt - 15, "R = " + fmtR(R), 12, "#222", "middle", "bold");
+  el("rect", { x: fx + 156, y: fy + 95, width: 28, height: 30, rx: 4, fill: "#2f62c9", stroke: "#183a7a" });
+  txt(fx + 170, fy + 115, "104", 9, "#fff", "middle", "bold");
+  txt(fx + 148, fy + 115, "C = " + fmtC(C), 12, "#222", "end", "bold");
+  txt(fx + 22, yt - 8, "Vi +", 11, "#a11", "start", "bold"); txt(fx + 238, yt - 8, "Vo +", 11, "#a11", "end", "bold");
+  return { vi: [fx + 20, yt], vo: [fx + 240, yt], gnd: [fx + 20, yb], gnd2: [fx + 240, yb] };
+}
+
+function cable(pts, w) {
+  const d = smooth(pts);
+  el("path", { d, fill: "none", stroke: "#000", "stroke-width": (w || 9) + 3, opacity: 0.25, transform: "translate(3,6)" });
+  el("path", { d, fill: "none", stroke: "#151515", "stroke-width": w || 9, "stroke-linecap": "round" });
+  el("path", { d, fill: "none", stroke: "#555", "stroke-width": 1.5, opacity: 0.6, transform: "translate(-2,-2)" });
+}
+function boot(p, mark) {
+  plug(p[0], p[1]);
+  if (mark) el("rect", { x: p[0] - 7, y: p[1] + 18, width: 14, height: 14, fill: "#f4f4f4", stroke: "#999" });
+}
+function clip(p, color) { el("rect", { x: p[0] - 9, y: p[1] - 6, width: 18, height: 12, rx: 3, fill: color, stroke: "#000" }); }
+
+// sonda (probe) o cable BNC-cocodril connectat al PROBE ADJUST
+function drawCalLead(scope) {
+  const c1 = scope.ch1, A = scope.cal, G = scope.calGnd, pr = state.probe;
+  if (pr.on) {
+    const B = [A[0] + 230, A[1] + 150]; // extrem posterior de la sonda
+    cable([B, [B[0] + 70, B[1] + 25], [B[0] + 20, B[1] + 75], [c1[0] + 120, B[1] + 70], [c1[0], c1[1] + 60], c1], 7);
+    // cos de la sonda
+    el("line", { x1: B[0], y1: B[1], x2: A[0] + 14, y2: A[1] + 34, stroke: "#000", "stroke-width": 22, opacity: 0.25, transform: "translate(4,6)" });
+    el("line", { x1: B[0], y1: B[1], x2: A[0] + 14, y2: A[1] + 34, stroke: "#6c6f71", "stroke-width": 20, "stroke-linecap": "round" });
+    el("line", { x1: B[0], y1: B[1], x2: A[0] + 14, y2: A[1] + 34, stroke: "#8f9294", "stroke-width": 6, "stroke-linecap": "round", transform: "translate(-4,-3)" });
+    const lerp = (u) => [B[0] + (A[0] + 14 - B[0]) * u, B[1] + (A[1] + 34 - B[1]) * u];
+    const y1 = lerp(0.12), y2 = lerp(0.18);
+    el("line", { x1: y1[0], y1: y1[1], x2: y2[0], y2: y2[1], stroke: "#e8d21d", "stroke-width": 21 });
+    const sw = lerp(0.55);
+    el("rect", { x: sw[0] - 14, y: sw[1] - 9, width: 28, height: 18, rx: 3, fill: "#c62a1f", stroke: "#600" });
+    txt(sw[0] + 10, sw[1] - 18, "×" + pr.att, 15, "#c62a1f", "middle", "bold");
+    // ganxo de la punta
+    el("path", { d: `M${A[0] + 14},${A[1] + 34} L${A[0] + 3},${A[1] + 12} q-4,-14 -10,-10 q-6,6 2,12`, stroke: "#cfcfcf", "stroke-width": 3.5, fill: "none" });
+    // cable de massa amb cocodril
+    const m = lerp(0.75);
+    el("path", { d: `M${m[0]},${m[1]} C${m[0] + 10},${m[1] - 40} ${G[0] + 40},${G[1] + 20} ${G[0]},${G[1] + 10}`, stroke: "#111", "stroke-width": 3, fill: "none" });
+    clip([G[0], G[1] + 6], "#222");
+    const tr = lerp(0.08); txt(tr[0] - 40, tr[1] + 30, "trimmer de compensació", 11, "#333", "end", "italic");
+  } else {
+    const S = [A[0] + 15, A[1] + 160];
+    cable([c1, [c1[0], c1[1] + 50], [c1[0] + 80, 905], S], 8);
+    el("path", { d: smooth([S, [A[0] - 15, A[1] + 90], [A[0], A[1] + 14]]), stroke: "#c8221b", "stroke-width": 5, fill: "none", "stroke-linecap": "round" });
+    el("path", { d: smooth([S, [G[0] + 20, G[1] + 90], [G[0], G[1] + 14]]), stroke: "#111", "stroke-width": 5, fill: "none", "stroke-linecap": "round" });
+    clip([A[0], A[1] + 8], "#d22"); clip([G[0], G[1] + 8], "#222");
+    txt(A[0] + 70, A[1] + 150, "Cable BNC-cocodril", 12, "#333", "start", "italic");
+  }
+}
+
+function render() {
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  const HH = state.src === "cal" ? 1100 : 1000, IY = HH - 88;
+  svg.setAttribute("height", HH); svg.setAttribute("viewBox", `0 0 1500 ${HH}`);
+  defs();
+  el("rect", { x: 0, y: 0, width: 1500, height: HH, fill: "url(#bench)" });
+  const gen = drawGenerator(300, 24);
+  const scope = drawScope(150, 356);
+  const out = gen.out, c1 = scope.ch1, c2 = scope.ch2;
+  if (state.filter.on) {
+    const f = drawFilter(1110, 60);
+    cable([out, [out[0] + 40, out[1] + 40], [f.vi[0] - 40, f.vi[1] + 60], f.vi], 8);
+    clip(f.vi, "#d22"); clip(f.gnd, "#222");
+    cable([f.vi, [f.vi[0] + 10, 300], [1420, 420], [1420, 820], [1100, 905], [c1[0] + 30, 900], [c1[0], c1[1] + 40], c1], 8);
+    cable([f.vo, [f.vo[0] + 30, 200], [1450, 400], [1440, 840], [c2[0] + 60, 880], [c2[0], c2[1] + 40], c2], 8);
+    clip(f.vo, "#d22"); clip(f.gnd2, "#222");
+  } else if (state.src === "cal") {
+    drawCalLead(scope);
+  } else {
+    cable([out, [out[0] + 70, out[1] + 30], [1430, 320], [1420, 840], [1150, 905], [c1[0] + 40, 900], [c1[0], c1[1] + 40], c1], 9);
+  }
+  if (state.src !== "cal") boot(out, true);
+  boot(c1, true); if (state.filter.on) boot(c2, false);
+
+  // info strip
+  const s = state.scope, g = state.gen;
+  el("rect", { x: 0, y: IY, width: 1500, height: 88, fill: "#11161c", opacity: 0.94 });
+  const wn = { sine: "Sinusoïdal", square: "Quadrada", triangle: "Triangular" }[g.wave];
+  if (state.src === "cal") {
+    const pr = state.probe;
+    txt(20, IY + 26, `SENYAL DE PROVA (PROBE ADJUST de l'HM400): quadrada · f = 1 kHz · 0,2 Vpp (0 V a +0,2 V)   |   ` +
+      (pr.on ? `Sonda ×${pr.att} · compensació: ${{ ok: "correcta", under: "subcompensada", over: "sobrecompensada" }[pr.comp]}` : "Cable BNC-cocodril"), 16, "#ffb3a8", "start", "bold");
+  } else txt(20, IY + 26, `PROMAX GF-232B: ${wn} · f = ${fmtF(g.freq)} · Amplitud = ${num(g.amp, 3)} Vp (${num(2 * g.amp, 3)} Vpp) · Offset = ${num(g.off, 2)} V`, 16, "#ffb3a8", "start", "bold");
+  const cpl = c => c === "DC" ? "CC (DC)" : c === "AC" ? "CA (AC)" : "GND";
+  let osc = `HAMEG HM400: `;
+  if (s.mode !== "CH2") osc += `CH1 V/DIV = ${fmtVdiv(s.v1)} ${cpl(s.c1)} · `;
+  if (s.mode !== "CH1") osc += `CH2 V/DIV = ${fmtVdiv(s.v2)} ${cpl(s.c2)} · `;
+  osc += `T/DIV = ${fmtT(s.t)}`;
+  if (state.filter.on) osc += `   |   FILTRE: R = ${fmtR(state.filter.R)}, C = ${fmtC(state.filter.C)}, fc = ${fmtF(filterH(1).fc)}`;
+  txt(20, IY + 53, osc, 16, "#a8ffb8", "start", "bold");
+  if (state.caption) txt(20, IY + 76, state.caption, 13, "#cfd8e3", "start");
+  syncUI();
+}
+
+// ---------- UI ----------
+const $ = id => document.getElementById(id);
+VDIV.forEach(v => { $("s_v1").add(new Option(fmtVdiv(v), v)); $("s_v2").add(new Option(fmtVdiv(v), v)); });
+TDIV.forEach(t => $("s_t").add(new Option(fmtT(t), t)));
+function syncUI() {
+  const g = state.gen, s = state.scope;
+  $("g_wave").value = g.wave; $("g_freq").value = g.freq; $("g_amp").value = g.amp; $("g_off").value = g.off;
+  $("s_v1").value = s.v1; $("s_v2").value = s.v2; $("s_c1").value = s.c1; $("s_c2").value = s.c2;
+  $("s_p1").value = s.p1; $("s_p2").value = s.p2; $("s_t").value = s.t; $("s_mode").value = s.mode;
+  $("m_filter").checked = state.filter.on; $("m_R").value = state.filter.R; $("m_C").value = state.filter.C;
+}
+function readUI() {
+  const g = state.gen, s = state.scope;
+  g.wave = $("g_wave").value; g.freq = Math.min(3e6, +$("g_freq").value || 1);
+  g.amp = Math.min(10, +$("g_amp").value); g.off = Math.max(-10, Math.min(10, +$("g_off").value));
+  s.v1 = +$("s_v1").value; s.v2 = +$("s_v2").value; s.c1 = $("s_c1").value; s.c2 = $("s_c2").value;
+  s.p1 = +$("s_p1").value; s.p2 = +$("s_p2").value; s.t = +$("s_t").value; s.mode = $("s_mode").value;
+  state.filter.on = $("m_filter").checked; state.filter.R = +$("m_R").value; state.filter.C = +$("m_C").value;
+  state.caption = ""; render();
+}
+document.querySelectorAll("#panel input, #panel select:not(#preset)").forEach(e => e.addEventListener("change", readUI));
+
+function setState(p) {
+  state.src = p.src || "gen"; state.probe = Object.assign({ on: false, att: 10, comp: "ok" }, p.probe || {});
+  Object.assign(state.gen, p.gen || {}); Object.assign(state.scope, p.scope || {});
+  Object.assign(state.filter, p.filter || {}); state.caption = p.caption || ""; render();
+}
+window.setState = setState;
+
+const PRESETS = [
+  ["a) 1 kHz, 1 Vp, acoblament DC", { gen: { freq: 1000, amp: 1, off: 0 }, scope: { v1: 0.5, t: 0.2e-3, c1: "DC", p1: 0, mode: "CH1" }, filter: { on: false } }],
+  ["a) 1 kHz, 1 Vp, acoblament AC", { gen: { freq: 1000, amp: 1, off: 0 }, scope: { v1: 0.5, t: 0.2e-3, c1: "AC", p1: 0, mode: "CH1" }, filter: { on: false } }],
+  ["a) offset 1 V, acoblament DC", { gen: { freq: 1000, amp: 1, off: 1 }, scope: { v1: 0.5, t: 0.2e-3, c1: "DC", p1: -2, mode: "CH1" }, filter: { on: false } }],
+  ["a) offset 1 V, acoblament AC", { gen: { freq: 1000, amp: 1, off: 1 }, scope: { v1: 0.5, t: 0.2e-3, c1: "AC", p1: 0, mode: "CH1" }, filter: { on: false } }],
+  ["b) 0,1 Vpp, 250 kHz, offset 0,5 V (DC)", { gen: { freq: 250e3, amp: 0.05, off: 0.5 }, scope: { v1: 0.1, t: 1e-6, c1: "DC", p1: -3, mode: "CH1" }, filter: { on: false } }],
+  ["b) 0,1 Vpp, 250 kHz, offset 0,5 V (AC)", { gen: { freq: 250e3, amp: 0.05, off: 0.5 }, scope: { v1: 20e-3, t: 1e-6, c1: "AC", p1: 0, mode: "CH1" }, filter: { on: false } }],
+  ["c) 0,5 Vp, 50 kHz", { gen: { freq: 50e3, amp: 0.5, off: 0 }, scope: { v1: 0.2, t: 5e-6, c1: "DC", p1: 0, mode: "CH1" }, filter: { on: false } }],
+  ["Filtre RC a 2 kHz", { gen: { freq: 2000, amp: 0.5, off: 0 }, scope: { v1: 0.2, v2: 0.2, t: 0.1e-3, c1: "DC", c2: "DC", p1: 0, p2: 0, mode: "DUAL" }, filter: { on: true } }],
+];
+PRESETS.forEach((p, i) => $("preset").add(new Option(p[0], i)));
+$("preset").addEventListener("change", e => setState(PRESETS[+e.target.value][1]));
+if (location.hash === "#captura") document.body.classList.add("hidden-ui");
+render();
+</script>
+</body>
+</html>

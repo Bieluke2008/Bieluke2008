@@ -52,6 +52,8 @@ const state = {
   gen: { wave: "sine", freq: 1000, amp: 1, off: 0 },
   scope: { v1: 0.5, v2: 0.5, c1: "DC", c2: "DC", p1: 0, p2: 0, t: 0.2e-3, mode: "CH1" },
   filter: { on: false, R: 1000, C: 100e-9 },
+  src: "gen",            // "gen" = generador, "cal" = senyal de prova PROBE ADJUST
+  probe: { on: false, att: 10, comp: "ok" },  // sonda: x1/x10, compensació ok/under/over
   caption: ""
 };
 
@@ -162,8 +164,22 @@ function filterH(f) {
   const { R, C } = state.filter, fc = 1 / (2 * Math.PI * R * C), x = f / fc;
   return { mag: 1 / Math.sqrt(1 + x * x), ph: -Math.atan(x), fc };
 }
+// HM400 PROBE ADJUST: ona quadrada ~0,2 Vpp (0 V ... +0,2 V), 1 kHz
+function calValue(t) {
+  const f = 1000, ph = ((t * f) % 1 + 1) % 1, high = ph < 0.5;
+  let v = high ? 0.2 : 0;
+  const pr = state.probe;
+  if (pr.on) {
+    const k = pr.comp === "over" ? 0.35 : pr.comp === "under" ? -0.35 : 0;
+    const te = (high ? ph : ph - 0.5) / f, step = high ? 0.2 : -0.2;
+    v += k * step * Math.exp(-te / 0.12e-3);
+    v /= pr.att;
+  }
+  return v;
+}
 function chSignal(ch) {
   const g = state.gen;
+  if (state.src === "cal") return ch === 1 ? { fn: calValue, dc: 0.1 / (state.probe.on ? state.probe.att : 1) } : { fn: () => 0, dc: 0 };
   if (!state.filter.on || ch === 1) return { fn: genValue, dc: g.off };
   const H = filterH(g.freq), w = 2 * Math.PI * g.freq;
   return { fn: t => g.off + g.amp * H.mag * Math.sin(w * t + H.ph), dc: g.off };
@@ -193,7 +209,7 @@ function defs() {
   const f = el("filter", { id: "glow", x: "-20%", y: "-20%", width: "140%", height: "140%" }, DEFS);
   el("feGaussianBlur", { stdDeviation: 2, result: "b" }, f);
   const m = el("feMerge", {}, f); el("feMergeNode", { in: "b" }, m); el("feMergeNode", { in: "SourceGraphic" }, m);
-  const f2 = el("filter", { id: "trace", x: "-5%", y: "-5%", width: "110%", height: "110%" }, DEFS);
+  const f2 = el("filter", { id: "trace", filterUnits: "userSpaceOnUse", x: -50, y: -50, width: 560, height: 470 }, DEFS);
   el("feGaussianBlur", { stdDeviation: 3, result: "b" }, f2);
   const m2 = el("feMerge", {}, f2); el("feMergeNode", { in: "b" }, m2); el("feMergeNode", { in: "b" }, m2); el("feMergeNode", { in: "SourceGraphic" }, m2);
   const cp = el("clipPath", { id: "screenClip" }, DEFS);
@@ -380,7 +396,7 @@ function drawScope(sx, sy) {
   txt(rx + 432, r2 - 32, "TRIG'd", 10, "#222", "middle", "bold");
   el("rect", { x: rx + 414, y: r2 - 26, width: 36, height: 22, rx: 4, fill: "#6eea5b", filter: "url(#glow)" }); txt(rx + 432, r2 - 10, "∫", 14, "#145a0c", "middle", "bold");
   txt(rx + 432, r2 + 12, "X-MAG", 10, "#222", "middle", "bold"); key(rx + 414, r2 + 18, 36, 20, "x10", { size: 10 });
-  txt(rx + 515, r2 - 26, "X-POS", 11, "#222", "middle", "bold"); whiteKnob(rx + 515, r2 + 2, 20);
+  txt(rx + 515, r2 - 26, "X-POSITION", 10, "#222", "middle", "bold"); whiteKnob(rx + 515, r2 + 2, 20);
 
   // row 3: VOLTS/DIV x2, trigger block, TIME/DIV
   const r3 = sy + 268;
@@ -401,7 +417,10 @@ function drawScope(sx, sy) {
   const ti = TDIV.length - 1 - TDIV.indexOf(s.t);
   ledRingKnob(rx + 487, r3 + 4, 32, tLabels, ti, "ms", "µs", "");
   txt(rx + 487, r3 - 66, "TIME/DIV", 13, "#222", "middle", "bold");
-  txt(rx + 487, r3 + 82, "HOLD OFF", 9, "#222", "middle", "bold"); key(rx + 470, r3 + 88, 34, 18, "ON", { size: 9 });
+  txt(rx + 470, r3 + 82, "HOLD OFF", 9, "#222", "middle", "bold"); key(rx + 453, r3 + 88, 34, 18, "ON", { size: 9 });
+  key(rx + 500, r3 + 88, 44, 18, "Z-INP", { size: 9 });
+  txt(rx + 545, r3 - 58, "↓", 12, "#222", "middle", "bold"); el("rect", { x: rx + 536, y: r3 - 52, width: 18, height: 12, fill: "none", stroke: "#222" });
+  txt(rx + 545, r3 - 28, "VAR", 9, "#222", "middle", "bold");
 
   // row 4: input coupling
   const r4 = sy + 376;
@@ -423,7 +442,7 @@ function drawScope(sx, sy) {
   el("circle", { cx: rx + 335, cy: sy + 444, r: 5, fill: "#ccc", stroke: "#666" }); el("circle", { cx: rx + 370, cy: sy + 444, r: 5, fill: "#ccc", stroke: "#666" });
   txt(rx + 352, sy + 470, "PROBE ADJUST", 9, "#222", "middle", "bold"); txt(rx + 352, sy + 481, "1 kHz / 1 MHz", 9, "#222"); txt(rx + 352, sy + 492, "ca. 0.2 Vpp", 9, "#222");
   txt(rx + 500, sy + 436, "EXT. TRIG", 10, "#222", "middle", "bold"); bnc(rx + 500, sy + 470, 1.1);
-  return { ch1: [rx + 90, sy + 470], ch2: [rx + 258, sy + 470] };
+  return { ch1: [rx + 90, sy + 470], ch2: [rx + 258, sy + 470], cal: [rx + 335, sy + 444], calGnd: [rx + 370, sy + 444] };
 }
 
 function drawFilter(fx, fy) {
@@ -461,10 +480,45 @@ function boot(p, mark) {
 }
 function clip(p, color) { el("rect", { x: p[0] - 9, y: p[1] - 6, width: 18, height: 12, rx: 3, fill: color, stroke: "#000" }); }
 
+// sonda (probe) o cable BNC-cocodril connectat al PROBE ADJUST
+function drawCalLead(scope) {
+  const c1 = scope.ch1, A = scope.cal, G = scope.calGnd, pr = state.probe;
+  if (pr.on) {
+    const B = [A[0] + 230, A[1] + 150]; // extrem posterior de la sonda
+    cable([B, [B[0] + 70, B[1] + 25], [B[0] + 20, B[1] + 75], [c1[0] + 120, B[1] + 70], [c1[0], c1[1] + 60], c1], 7);
+    // cos de la sonda
+    el("line", { x1: B[0], y1: B[1], x2: A[0] + 14, y2: A[1] + 34, stroke: "#000", "stroke-width": 22, opacity: 0.25, transform: "translate(4,6)" });
+    el("line", { x1: B[0], y1: B[1], x2: A[0] + 14, y2: A[1] + 34, stroke: "#6c6f71", "stroke-width": 20, "stroke-linecap": "round" });
+    el("line", { x1: B[0], y1: B[1], x2: A[0] + 14, y2: A[1] + 34, stroke: "#8f9294", "stroke-width": 6, "stroke-linecap": "round", transform: "translate(-4,-3)" });
+    const lerp = (u) => [B[0] + (A[0] + 14 - B[0]) * u, B[1] + (A[1] + 34 - B[1]) * u];
+    const y1 = lerp(0.12), y2 = lerp(0.18);
+    el("line", { x1: y1[0], y1: y1[1], x2: y2[0], y2: y2[1], stroke: "#e8d21d", "stroke-width": 21 });
+    const sw = lerp(0.55);
+    el("rect", { x: sw[0] - 14, y: sw[1] - 9, width: 28, height: 18, rx: 3, fill: "#c62a1f", stroke: "#600" });
+    txt(sw[0] + 10, sw[1] - 18, "×" + pr.att, 15, "#c62a1f", "middle", "bold");
+    // ganxo de la punta
+    el("path", { d: `M${A[0] + 14},${A[1] + 34} L${A[0] + 3},${A[1] + 12} q-4,-14 -10,-10 q-6,6 2,12`, stroke: "#cfcfcf", "stroke-width": 3.5, fill: "none" });
+    // cable de massa amb cocodril
+    const m = lerp(0.75);
+    el("path", { d: `M${m[0]},${m[1]} C${m[0] + 10},${m[1] - 40} ${G[0] + 40},${G[1] + 20} ${G[0]},${G[1] + 10}`, stroke: "#111", "stroke-width": 3, fill: "none" });
+    clip([G[0], G[1] + 6], "#222");
+    const tr = lerp(0.08); txt(tr[0] - 40, tr[1] + 30, "trimmer de compensació", 11, "#333", "end", "italic");
+  } else {
+    const S = [A[0] + 15, A[1] + 160];
+    cable([c1, [c1[0], c1[1] + 50], [c1[0] + 80, 905], S], 8);
+    el("path", { d: smooth([S, [A[0] - 15, A[1] + 90], [A[0], A[1] + 14]]), stroke: "#c8221b", "stroke-width": 5, fill: "none", "stroke-linecap": "round" });
+    el("path", { d: smooth([S, [G[0] + 20, G[1] + 90], [G[0], G[1] + 14]]), stroke: "#111", "stroke-width": 5, fill: "none", "stroke-linecap": "round" });
+    clip([A[0], A[1] + 8], "#d22"); clip([G[0], G[1] + 8], "#222");
+    txt(A[0] + 70, A[1] + 150, "Cable BNC-cocodril", 12, "#333", "start", "italic");
+  }
+}
+
 function render() {
   while (svg.firstChild) svg.removeChild(svg.firstChild);
+  const HH = state.src === "cal" ? 1100 : 1000, IY = HH - 88;
+  svg.setAttribute("height", HH); svg.setAttribute("viewBox", `0 0 1500 ${HH}`);
   defs();
-  el("rect", { x: 0, y: 0, width: 1500, height: 1000, fill: "url(#bench)" });
+  el("rect", { x: 0, y: 0, width: 1500, height: HH, fill: "url(#bench)" });
   const gen = drawGenerator(300, 24);
   const scope = drawScope(150, 356);
   const out = gen.out, c1 = scope.ch1, c2 = scope.ch2;
@@ -475,24 +529,31 @@ function render() {
     cable([f.vi, [f.vi[0] + 10, 300], [1420, 420], [1420, 820], [1100, 905], [c1[0] + 30, 900], [c1[0], c1[1] + 40], c1], 8);
     cable([f.vo, [f.vo[0] + 30, 200], [1450, 400], [1440, 840], [c2[0] + 60, 880], [c2[0], c2[1] + 40], c2], 8);
     clip(f.vo, "#d22"); clip(f.gnd2, "#222");
+  } else if (state.src === "cal") {
+    drawCalLead(scope);
   } else {
     cable([out, [out[0] + 70, out[1] + 30], [1430, 320], [1420, 840], [1150, 905], [c1[0] + 40, 900], [c1[0], c1[1] + 40], c1], 9);
   }
-  boot(out, true); boot(c1, true); if (state.filter.on) boot(c2, false);
+  if (state.src !== "cal") boot(out, true);
+  boot(c1, true); if (state.filter.on) boot(c2, false);
 
   // info strip
   const s = state.scope, g = state.gen;
-  el("rect", { x: 0, y: 912, width: 1500, height: 88, fill: "#11161c", opacity: 0.94 });
+  el("rect", { x: 0, y: IY, width: 1500, height: 88, fill: "#11161c", opacity: 0.94 });
   const wn = { sine: "Sinusoïdal", square: "Quadrada", triangle: "Triangular" }[g.wave];
-  txt(20, 938, `PROMAX GF-232B: ${wn} · f = ${fmtF(g.freq)} · Amplitud = ${num(g.amp, 3)} Vp (${num(2 * g.amp, 3)} Vpp) · Offset = ${num(g.off, 2)} V`, 16, "#ffb3a8", "start", "bold");
+  if (state.src === "cal") {
+    const pr = state.probe;
+    txt(20, IY + 26, `SENYAL DE PROVA (PROBE ADJUST de l'HM400): quadrada · f = 1 kHz · 0,2 Vpp (0 V a +0,2 V)   |   ` +
+      (pr.on ? `Sonda ×${pr.att} · compensació: ${{ ok: "correcta", under: "subcompensada", over: "sobrecompensada" }[pr.comp]}` : "Cable BNC-cocodril"), 16, "#ffb3a8", "start", "bold");
+  } else txt(20, IY + 26, `PROMAX GF-232B: ${wn} · f = ${fmtF(g.freq)} · Amplitud = ${num(g.amp, 3)} Vp (${num(2 * g.amp, 3)} Vpp) · Offset = ${num(g.off, 2)} V`, 16, "#ffb3a8", "start", "bold");
   const cpl = c => c === "DC" ? "CC (DC)" : c === "AC" ? "CA (AC)" : "GND";
   let osc = `HAMEG HM400: `;
   if (s.mode !== "CH2") osc += `CH1 V/DIV = ${fmtVdiv(s.v1)} ${cpl(s.c1)} · `;
   if (s.mode !== "CH1") osc += `CH2 V/DIV = ${fmtVdiv(s.v2)} ${cpl(s.c2)} · `;
   osc += `T/DIV = ${fmtT(s.t)}`;
   if (state.filter.on) osc += `   |   FILTRE: R = ${fmtR(state.filter.R)}, C = ${fmtC(state.filter.C)}, fc = ${fmtF(filterH(1).fc)}`;
-  txt(20, 965, osc, 16, "#a8ffb8", "start", "bold");
-  if (state.caption) txt(20, 988, state.caption, 13, "#cfd8e3", "start");
+  txt(20, IY + 53, osc, 16, "#a8ffb8", "start", "bold");
+  if (state.caption) txt(20, IY + 76, state.caption, 13, "#cfd8e3", "start");
   syncUI();
 }
 
@@ -519,6 +580,7 @@ function readUI() {
 document.querySelectorAll("#panel input, #panel select:not(#preset)").forEach(e => e.addEventListener("change", readUI));
 
 function setState(p) {
+  state.src = p.src || "gen"; state.probe = Object.assign({ on: false, att: 10, comp: "ok" }, p.probe || {});
   Object.assign(state.gen, p.gen || {}); Object.assign(state.scope, p.scope || {});
   Object.assign(state.filter, p.filter || {}); state.caption = p.caption || ""; render();
 }
