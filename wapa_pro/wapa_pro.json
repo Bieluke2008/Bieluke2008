@@ -1,0 +1,78 @@
+{
+ "title": "En este pueblo, todos beben agua del grifo",
+ "voice": "fish:eleven-juanjo",
+ "pitch": 1.0,
+ "seconds": 22,
+ "fps": 30,
+ "samples": 4,
+ "render_scale": 50,
+ "every": 2,
+ "interp": true,
+ "look": "bright",
+ "textures": "stories/wapa_pro_tex.py",
+ "fx": {
+  "speed_lines": true,
+  "flash_into": [
+   "piedras",
+   "wapa",
+   "cata"
+  ]
+ },
+ "pauses": [
+  2.88,
+  5.71,
+  8.05,
+  9.81,
+  11.86,
+  13.6,
+  16.4,
+  19.23,
+  20.73
+ ],
+ "shots": [
+  {
+   "id": "hook",
+   "line": "En este pueblo,"
+  },
+  {
+   "id": "rule",
+   "line": "todo el mundo bebe agua del grifo."
+  },
+  {
+   "id": "fuente",
+   "line": "Del grifo, de la fuente, de donde sea."
+  },
+  {
+   "id": "piedras",
+   "line": "Y todos tienen piedras en el riñón."
+  },
+  {
+   "id": "panadero",
+   "line": "El panadero tiene tres."
+  },
+  {
+   "id": "abuela",
+   "line": "La abuela ya tiene una colección."
+  },
+  {
+   "id": "menos",
+   "line": "Todos, menos yo."
+  },
+  {
+   "id": "wapa",
+   "line": "Yo bebo agua de ósmosis de la WAPA Pro."
+  },
+  {
+   "id": "cola",
+   "line": "Ahora el pueblo entero hace cola en mi cocina."
+  },
+  {
+   "id": "cata",
+   "line": "¿Vives en Cataluña?"
+  },
+  {
+   "id": "tel",
+   "line": "Llámame al 680 886 558."
+  }
+ ]
+}
